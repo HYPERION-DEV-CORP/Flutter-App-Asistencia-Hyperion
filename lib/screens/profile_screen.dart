@@ -8,6 +8,7 @@ import '../main.dart';
 import '../services/user_profile_service.dart';
 import 'create_permission_screen.dart';
 import 'monthly_tareo_sign_screen.dart';
+import 'register_home_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String userId;
@@ -45,7 +46,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _loadProfileSignature();
   }
 
-  Future<void> _loadProfileSignature() async {
+  Future _loadProfileSignature() async {
     try {
       final res = await UserProfileService.getProfileSignature(widget.userId);
       if (mounted) {
@@ -57,7 +58,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _guardarFirmaPerfil() async {
+  Future _guardarFirmaPerfil() async {
     if (_sigController.isEmpty) {
       _showSnack('Por favor dibuje su firma en el recuadro antes de guardar.', Colors.orange);
       return;
@@ -84,7 +85,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _cambiarContrasena() async {
+  Future _cambiarContrasena() async {
     if (_currentPassCtrl.text.isEmpty || _newPassCtrl.text.length < 6) {
       _showSnack('Ingrese su contraseña actual y una nueva de mínimo 6 caracteres.', Colors.orange);
       return;
@@ -119,10 +120,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Future<void> _cerrarSesion(BuildContext context) async {
+  Future _cerrarSesion(BuildContext context) async {
     const storage = FlutterSecureStorage();
 
-    bool? confirmar = await showDialog<bool>(
+    final confirmar = await showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Cerrar Sesión'),
@@ -144,7 +145,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(builder: (context) => const DniLoginScreen()),
-            (route) => false,
+        (route) => false,
       );
     }
   }
@@ -277,6 +278,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     );
                   }
+                },
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            // PUNTOS DE TRABAJO REMOTO (MÁX. 2 UBICACIONES - RADIO 100M)
+            Card(
+              elevation: 0,
+              color: Colors.teal.shade50,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: Colors.teal.shade700, width: 1),
+              ),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.teal.shade700,
+                  child: const Icon(Icons.home_work_rounded, color: Colors.white, size: 20),
+                ),
+                title: Text(
+                  'Puntos de Trabajo Remoto',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                    color: Colors.teal.shade900,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Configurar hasta 2 ubicaciones GPS autorizadas (radio 100m)',
+                ),
+                trailing: Icon(Icons.chevron_right, color: Colors.teal.shade900),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => RegisterHomeScreen(userId: widget.userId),
+                    ),
+                  );
                 },
               ),
             ),

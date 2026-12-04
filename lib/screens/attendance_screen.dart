@@ -54,9 +54,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   String _lunchReturnEnd = '16:59';
   int _lunchDurationMinutes = 60;
   String _checkOutStart = '18:00';
-  List<int> _lunchDays = [1, 2, 3, 4, 5];
+  List _lunchDays = [1, 2, 3, 4, 5];
 
-  /// Evalúa dinámicamente según los días configurados en la empresa (Dom=0, Lun=1 ... Sáb=6)
   bool get _esDiaConRefrigerio {
     final dartWeekday = DateTime.now().weekday;
     final dbWeekday = dartWeekday == 7 ? 0 : dartWeekday;
@@ -73,8 +72,6 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     final now = DateTime.now();
     return now.hour * 60 + now.minute;
   }
-
-  // --- REGLAS DINÁMICAS DE HABILITACIÓN DE BOTONES SEGÚN HORA CONFIGURADA ---
 
   bool get _canEnableCheckIn {
     if (_hasCheckIn) return false;
@@ -134,7 +131,6 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
   }
 
-  /// Selecciona automáticamente el botón activo que corresponda según hora y estado
   void _sincronizarSeleccionPorHorario({bool force = false}) {
     if (!force && _isSelectedPhaseActive) return;
 
@@ -199,7 +195,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
   }
 
-  void _aplicarConfiguracion(Map<String, dynamic> cfg) {
+  void _aplicarConfiguracion(Map cfg) {
     _checkInStart = cfg['biometricCheckInStart']?.toString() ?? _checkInStart;
     _checkInEnd = cfg['biometricCheckInEnd']?.toString() ?? _checkInEnd;
     _lunchWindowStart = cfg['lunchWindowStart']?.toString() ?? _lunchWindowStart;
@@ -213,10 +209,9 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     _sincronizarSeleccionPorHorario(force: true);
   }
 
-  Future<void> _cargarConfiguracionYEstadoDia() async {
+  Future _cargarConfiguracionYEstadoDia() async {
     setState(() => _isLoading = true);
 
-    // 1. Cargar caché local primero
     final cached = await IsoAttendanceService.getSavedCompanyConfig();
     final cachedRemote = await IsoAttendanceService.getSavedRemoteAllowed();
     if (mounted) {
@@ -226,7 +221,6 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       });
     }
 
-    // 2. Consultar backend para refrescar estado del día, permisos y configuración
     final res = await IsoAttendanceService.getTodayStatus(widget.userId);
     if (res['success'] == true && res['data'] != null) {
       final freshRemote = await IsoAttendanceService.getSavedRemoteAllowed();
@@ -234,7 +228,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       if (mounted) {
         setState(() {
           _isRemoteAllowed = freshRemote;
-          if (freshConfig is Map<String, dynamic>) {
+          if (freshConfig is Map) {
             _aplicarConfiguracion(freshConfig);
           }
         });
@@ -368,7 +362,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     return true;
   }
 
-  Future<void> _procesarMarcacion({
+  Future _procesarMarcacion({
     required String type,
     String? qrContent,
     String? biometricToken,
@@ -453,18 +447,18 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
   }
 
-  Future<void> _marcarConQR() async {
+  Future _marcarConQR() async {
     if (!_validarAccionPermitida()) return;
-    final qrResultado = await Navigator.push<String>(
+    final qrResultado = await Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const QrScannerScreen()),
     );
-    if (qrResultado != null && qrResultado.isNotEmpty) {
-      await _procesarMarcacion(type: 'PRESENTIAL_QR', qrContent: qrResultado);
+    if (qrResultado != null && qrResultado.toString().isNotEmpty) {
+      await _procesarMarcacion(type: 'PRESENTIAL_QR', qrContent: qrResultado.toString());
     }
   }
 
-  Future<void> _marcarConNFC() async {
+  Future _marcarConNFC() async {
     if (!_validarAccionPermitida()) return;
     if (kIsWeb) {
       _mostrarMensaje('El lector NFC no está disponible en navegador Web.', Colors.orange);
@@ -484,7 +478,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     );
   }
 
-  Future<void> _marcarConHuella() async {
+  Future _marcarConHuella() async {
     if (!_validarAccionPermitida()) return;
     if (kIsWeb) {
       _mostrarMensaje('La biometría nativa no está disponible en navegador Web.', Colors.orange);
@@ -498,18 +492,18 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
   }
 
-  Future<void> _marcarConRostro() async {
+  Future _marcarConRostro() async {
     if (!_validarAccionPermitida()) return;
-    final fotoPath = await Navigator.push<String>(
+    final fotoPath = await Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const FaceScannerScreen()),
     );
-    if (fotoPath != null && fotoPath.isNotEmpty) {
+    if (fotoPath != null && fotoPath.toString().isNotEmpty) {
       await _procesarMarcacion(type: 'FACIAL_RECOGNITION', biometricToken: 'facial_verified_ok');
     }
   }
 
-  Future<void> _marcarHomeOffice() async {
+  Future _marcarHomeOffice() async {
     if (!_validarAccionPermitida()) return;
     await _procesarMarcacion(type: 'HOME_OFFICE');
   }
@@ -531,307 +525,311 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         child: _isLoading
             ? const Center(child: CircularProgressIndicator(color: HyperionColors.cyanAccent))
             : SingleChildScrollView(
-          child: Column(
-            children: [
-              // 1. CABECERA BRANDING HYPERION DIGITAL SECURITY
-              Container(
-                padding: const EdgeInsets.all(24.0),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [HyperionColors.darkBackground, HyperionColors.primaryNavy],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.only(
-                    bottomLeft: Radius.circular(24),
-                    bottomRight: Radius.circular(24),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.1),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: HyperionColors.cyanAccent.withOpacity(0.5)),
-                      ),
-                      child: Image.asset(
-                        'assets/images/Logo_Transparente.png',
-                        height: 40,
-                        width: 40,
-                        errorBuilder: (context, error, stackTrace) =>
-                        const Icon(Icons.security, color: HyperionColors.cyanAccent, size: 36),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'HYPERION DIGITAL SECURITY',
-                            style: TextStyle(
-                              color: HyperionColors.cyanAccent,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                          Text(
-                            'Hola, ${widget.userName}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: _cargarConfiguracionYEstadoDia,
-                      icon: const Icon(Icons.refresh, color: HyperionColors.cyanAccent),
-                      tooltip: 'Sincronizar estado y horarios',
-                    ),
-                  ],
-                ),
-              ),
-
-              Padding(
-                padding: const EdgeInsets.all(20.0),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Banner informativo de franjas horarias activas de la empresa
+                    // 1. CABECERA BRANDING HYPERION DIGITAL SECURITY
                     Container(
-                      margin: const EdgeInsets.only(bottom: 16),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: HyperionColors.primaryNavy.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: HyperionColors.primaryNavy.withOpacity(0.2)),
+                      padding: const EdgeInsets.all(24.0),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [HyperionColors.darkBackground, HyperionColors.primaryNavy],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.only(
+                          bottomLeft: Radius.circular(24),
+                          bottomRight: Radius.circular(24),
+                        ),
                       ),
                       child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Padding(
-                            padding: EdgeInsets.only(top: 2),
-                            child: Icon(Icons.schedule, size: 18, color: HyperionColors.primaryNavy),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _esDiaConRefrigerio
-                                  ? 'Ingreso: $_checkInStart–$_checkInEnd | Refrigerio: $_lunchWindowStart–$_lunchWindowEnd (retorno hasta $_lunchReturnEnd, $_lunchDurationMinutes min) | Salida: desde $_checkOutStart.'
-                                  : isSaturday
-                                  ? 'Ingreso sábado: $_checkInStart–$_checkInEnd | Jornada continua sin refrigerio.'
-                                  : 'Ingreso: $_checkInStart–$_checkInEnd | Salida: desde $_checkOutStart (jornada continua).',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: HyperionColors.primaryNavy,
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.1),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: HyperionColors.cyanAccent.withValues(alpha: 0.5),
                               ),
                             ),
+                            child: Image.asset(
+                              'assets/images/Logo_Transparente.png',
+                              height: 40,
+                              width: 40,
+                              errorBuilder: (context, error, stackTrace) =>
+                                  const Icon(Icons.security, color: HyperionColors.cyanAccent, size: 36),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'HYPERION DIGITAL SECURITY',
+                                  style: TextStyle(
+                                    color: HyperionColors.cyanAccent,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                                Text(
+                                  'Hola, ${widget.userName}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: _cargarConfiguracionYEstadoDia,
+                            icon: const Icon(Icons.refresh, color: HyperionColors.cyanAccent),
+                            tooltip: 'Sincronizar estado y horarios',
                           ),
                         ],
                       ),
                     ),
 
-                    // 2. SELECTOR DE JORNADA DINÁMICO POR FRANJA HORARIA
-                    const Text(
-                      'FASE DE LA JORNADA',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: HyperionColors.primaryNavy,
-                        letterSpacing: 1.0,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    SegmentedButton<String>(
-                      segments: [
-                        ButtonSegment<String>(
-                          value: 'CHECK_IN',
-                          label: const Text('Entrada', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                          icon: const Icon(Icons.login, size: 16),
-                          enabled: _canEnableCheckIn,
-                        ),
-                        ButtonSegment<String>(
-                          value: 'LUNCH_START',
-                          label: const Text('Ini. Ref', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                          icon: const Icon(Icons.restaurant, size: 16),
-                          enabled: _canEnableLunchStart,
-                        ),
-                        ButtonSegment<String>(
-                          value: 'LUNCH_END',
-                          label: const Text('Fin Ref', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                          icon: const Icon(Icons.work_history, size: 16),
-                          enabled: _canEnableLunchEnd,
-                        ),
-                        ButtonSegment<String>(
-                          value: 'CHECK_OUT',
-                          label: const Text('Salida', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                          icon: const Icon(Icons.logout, size: 16),
-                          enabled: _canEnableCheckOut,
-                        ),
-                      ],
-                      selected: {_selectedActionType},
-                      onSelectionChanged: (Set<String> newSelection) {
-                        setState(() => _selectedActionType = newSelection.first);
-                      },
-                      style: ButtonStyle(
-                        backgroundColor: WidgetStateProperty.resolveWith<Color>((states) {
-                          if (states.contains(WidgetState.selected)) {
-                            return phaseEnabled ? HyperionColors.primaryNavy : Colors.grey.shade300;
-                          }
-                          if (states.contains(WidgetState.disabled)) {
-                            return Colors.grey.shade100;
-                          }
-                          return Colors.white;
-                        }),
-                        foregroundColor: WidgetStateProperty.resolveWith<Color>((states) {
-                          if (states.contains(WidgetState.selected)) {
-                            return phaseEnabled ? HyperionColors.cyanAccent : Colors.grey.shade600;
-                          }
-                          if (states.contains(WidgetState.disabled)) {
-                            return Colors.grey.shade400;
-                          }
-                          return const Color(0xFF334155);
-                        }),
-                      ),
-                    ),
-
-                    if (!phaseEnabled)
-                      Container(
-                        margin: const EdgeInsets.only(top: 10),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: Colors.amber.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.amber.shade300),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.lock_clock, size: 16, color: Colors.amber.shade900),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _hasCheckOut
-                                    ? 'Jornada de hoy completada.'
-                                    : 'Fuera de la franja horaria habilitada para $_actionLabel.',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.amber.shade900,
+                    Padding(
+                      padding: const EdgeInsets.all(20.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // Banner informativo de franjas horarias activas de la empresa
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 16),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: HyperionColors.primaryNavy.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: HyperionColors.primaryNavy.withValues(alpha: 0.2),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 2),
+                                  child: Icon(Icons.schedule, size: 18, color: HyperionColors.primaryNavy),
                                 ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _esDiaConRefrigerio
+                                        ? 'Ingreso: $_checkInStart–$_checkInEnd | Refrigerio: $_lunchWindowStart–$_lunchWindowEnd (retorno hasta $_lunchReturnEnd, $_lunchDurationMinutes min) | Salida: desde $_checkOutStart.'
+                                        : isSaturday
+                                            ? 'Ingreso sábado: $_checkInStart–$_checkInEnd | Jornada continua sin refrigerio.'
+                                            : 'Ingreso: $_checkInStart–$_checkInEnd | Salida: desde $_checkOutStart (jornada continua).',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: HyperionColors.primaryNavy,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          // 2. SELECTOR DE JORNADA DINÁMICO POR FRANJA HORARIA
+                          const Text(
+                            'FASE DE LA JORNADA',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: HyperionColors.primaryNavy,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+
+                          SegmentedButton(
+                            segments: [
+                              ButtonSegment(
+                                value: 'CHECK_IN',
+                                label: const Text('Entrada', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                icon: const Icon(Icons.login, size: 16),
+                                enabled: _canEnableCheckIn,
+                              ),
+                              ButtonSegment(
+                                value: 'LUNCH_START',
+                                label: const Text('Ini. Ref', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                icon: const Icon(Icons.restaurant, size: 16),
+                                enabled: _canEnableLunchStart,
+                              ),
+                              ButtonSegment(
+                                value: 'LUNCH_END',
+                                label: const Text('Fin Ref', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                icon: const Icon(Icons.work_history, size: 16),
+                                enabled: _canEnableLunchEnd,
+                              ),
+                              ButtonSegment(
+                                value: 'CHECK_OUT',
+                                label: const Text('Salida', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                icon: const Icon(Icons.logout, size: 16),
+                                enabled: _canEnableCheckOut,
+                              ),
+                            ],
+                            selected: {_selectedActionType},
+                            onSelectionChanged: (newSelection) {
+                              setState(() => _selectedActionType = newSelection.first.toString());
+                            },
+                            style: ButtonStyle(
+                              backgroundColor: WidgetStateProperty.resolveWith((states) {
+                                if (states.contains(WidgetState.selected)) {
+                                  return phaseEnabled ? HyperionColors.primaryNavy : Colors.grey.shade300;
+                                }
+                                if (states.contains(WidgetState.disabled)) {
+                                  return Colors.grey.shade100;
+                                }
+                                return Colors.white;
+                              }),
+                              foregroundColor: WidgetStateProperty.resolveWith((states) {
+                                if (states.contains(WidgetState.selected)) {
+                                  return phaseEnabled ? HyperionColors.cyanAccent : Colors.grey.shade600;
+                                }
+                                if (states.contains(WidgetState.disabled)) {
+                                  return Colors.grey.shade400;
+                                }
+                                return const Color(0xFF334155);
+                              }),
+                            ),
+                          ),
+
+                          if (!phaseEnabled)
+                            Container(
+                              margin: const EdgeInsets.only(top: 10),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.amber.shade300),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.lock_clock, size: 16, color: Colors.amber.shade900),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _hasCheckOut
+                                          ? 'Jornada de hoy completada.'
+                                          : 'Fuera de la franja horaria habilitada para $_actionLabel.',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.amber.shade900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                          const SizedBox(height: 24),
+                          const Text(
+                            'MÉTODOS DE AUTENTICACIÓN SECURE-ID',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: HyperionColors.primaryNavy,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+
+                          _buildHyperionButton(
+                            icon: Icons.qr_code_scanner,
+                            label: 'Escanear QR Oficina',
+                            sublabel: 'Acreditación presencial mediante tótem digital',
+                            color: HyperionColors.primaryNavy,
+                            enabled: phaseEnabled,
+                            onPressed: _marcarConQR,
+                          ),
+                          const SizedBox(height: 12),
+
+                          _buildHyperionButton(
+                            icon: Icons.nfc,
+                            label: 'Tarjeta Smart NFC',
+                            sublabel: 'Aproximación con credencial corporativa',
+                            color: const Color(0xFF0F766E),
+                            enabled: phaseEnabled,
+                            onPressed: _marcarConNFC,
+                          ),
+                          const SizedBox(height: 12),
+
+                          _buildHyperionButton(
+                            icon: Icons.fingerprint,
+                            label: 'Huella Dactilar Criptográfica',
+                            sublabel: 'Validación biométrica mediante sensor nativo',
+                            color: const Color(0xFF0284C7),
+                            enabled: phaseEnabled,
+                            onPressed: _marcarConHuella,
+                          ),
+                          const SizedBox(height: 12),
+
+                          _buildHyperionButton(
+                            icon: Icons.face,
+                            label: 'Reconocimiento Facial + Liveness',
+                            sublabel: 'Escaneo facial con detección de parpadeo',
+                            color: const Color(0xFF6D28D9),
+                            enabled: phaseEnabled,
+                            onPressed: _marcarConRostro,
+                          ),
+
+                          if (_isRemoteAllowed) ...[
+                            const SizedBox(height: 12),
+                            _buildHyperionButton(
+                              icon: Icons.home_work_rounded,
+                              label: 'Home Office Remoto (Geocerca)',
+                              sublabel: 'Validación GPS en puntos autorizados (radio 100m)',
+                              color: const Color(0xFFD97706),
+                              enabled: phaseEnabled,
+                              onPressed: _marcarHomeOffice,
+                            ),
+                            const SizedBox(height: 20),
+                            const Divider(),
+                            const SizedBox(height: 10),
+                            OutlinedButton(
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) => RegisterHomeScreen(userId: widget.userId),
+                                  ),
+                                );
+                              },
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.all(16),
+                                side: const BorderSide(color: HyperionColors.primaryNavy, width: 1.5),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              child: const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.add_location_alt, color: HyperionColors.primaryNavy),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    'Gestionar Puntos Remotos (Máx. 2 - 100m)',
+                                    style: TextStyle(
+                                      color: HyperionColors.primaryNavy,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
-                        ),
-                      ),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'MÉTODOS DE AUTENTICACIÓN SECURE-ID',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: HyperionColors.primaryNavy,
-                        letterSpacing: 1.0,
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 14),
-
-                    _buildHyperionButton(
-                      icon: Icons.qr_code_scanner,
-                      label: 'Escanear QR Oficina',
-                      sublabel: 'Acreditación presencial mediante tótem digital',
-                      color: HyperionColors.primaryNavy,
-                      enabled: phaseEnabled,
-                      onPressed: _marcarConQR,
-                    ),
-                    const SizedBox(height: 12),
-
-                    _buildHyperionButton(
-                      icon: Icons.nfc,
-                      label: 'Tarjeta Smart NFC',
-                      sublabel: 'Aproximación con credencial corporativa',
-                      color: const Color(0xFF0F766E),
-                      enabled: phaseEnabled,
-                      onPressed: _marcarConNFC,
-                    ),
-                    const SizedBox(height: 12),
-
-                    _buildHyperionButton(
-                      icon: Icons.fingerprint,
-                      label: 'Huella Dactilar Criptográfica',
-                      sublabel: 'Validación biométrica mediante sensor nativo',
-                      color: const Color(0xFF0284C7),
-                      enabled: phaseEnabled,
-                      onPressed: _marcarConHuella,
-                    ),
-                    const SizedBox(height: 12),
-
-                    _buildHyperionButton(
-                      icon: Icons.face,
-                      label: 'Reconocimiento Facial + Liveness',
-                      sublabel: 'Escaneo facial con detección de parpadeo',
-                      color: const Color(0xFF6D28D9),
-                      enabled: phaseEnabled,
-                      onPressed: _marcarConRostro,
-                    ),
-
-                    if (_isRemoteAllowed) ...[
-                      const SizedBox(height: 12),
-                      _buildHyperionButton(
-                        icon: Icons.home_work_rounded,
-                        label: 'Home Office Remoto (Geocerca)',
-                        sublabel: 'Validación GPS en vivienda autorizada',
-                        color: const Color(0xFFD97706),
-                        enabled: phaseEnabled,
-                        onPressed: _marcarHomeOffice,
-                      ),
-                      const SizedBox(height: 20),
-                      const Divider(),
-                      const SizedBox(height: 10),
-                      OutlinedButton(
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => RegisterHomeScreen(userId: widget.userId),
-                            ),
-                          );
-                        },
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.all(16),
-                          side: const BorderSide(color: HyperionColors.primaryNavy, width: 1.5),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.add_location_alt, color: HyperionColors.primaryNavy),
-                            SizedBox(width: 8),
-                            Text(
-                              'Registrar Nuevo Domicilio (Home Office)',
-                              style: TextStyle(
-                                color: HyperionColors.primaryNavy,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -860,7 +858,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: effectiveColor.withOpacity(0.12),
+                    color: effectiveColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(icon, color: effectiveColor, size: 28),
