@@ -1,14 +1,17 @@
 // lib/screens/profile_screen.dart
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:signature/signature.dart';
-import '../main.dart';
+import '../config/api_config.dart';
+import '../services/iso_attendance_service.dart';
+import '../services/location_service.dart';
 import '../services/user_profile_service.dart';
-import 'create_permission_screen.dart';
+import '../theme/hyperion_colors.dart';
+import '../main.dart';
 import 'monthly_tareo_sign_screen.dart';
-import 'register_home_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String userId;
@@ -25,427 +28,940 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
+  final _storage = const FlutterSecureStorage();
+  final _picker = ImagePicker();
   final SignatureController _sigController = SignatureController(
     penStrokeWidth: 3,
     penColor: Colors.black,
     exportBackgroundColor: Colors.white,
   );
 
-  final _currentPassCtrl = TextEditingController();
-  final _newPassCtrl = TextEditingController();
-  final _confirmPassCtrl = TextEditingController();
-
+  bool _loadingSignature = true;
+  bool _savingSignature = false;
   String? _savedSignatureBase64;
-  bool _loadingSig = true;
-  bool _savingSig = false;
-  bool _savingPass = false;
+  bool _isEditingSignature = false;
+
+  // Avatar
+  String? _avatarUrl;
+  bool _uploadingAvatar = false;
+
+  // Ubicaciones Remotas (máximo 2)
+  bool _isRemoteAllowed = false;
+  List<Map<String, dynamic>> _remoteLocations = [];
+  bool _loadingLocations = false;
+  bool _savingLocation = false;
+  final _locationLabelCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    _loadProfileSignature();
-  }
-
-  Future _loadProfileSignature() async {
-    try {
-      final res = await UserProfileService.getProfileSignature(widget.userId);
-      if (mounted) {
-        setState(() => _savedSignatureBase64 = res['signatureBase64']);
-      }
-    } catch (_) {
-    } finally {
-      if (mounted) setState(() => _loadingSig = false);
-    }
-  }
-
-  Future _guardarFirmaPerfil() async {
-    if (_sigController.isEmpty) {
-      _showSnack('Por favor dibuje su firma en el recuadro antes de guardar.', Colors.orange);
-      return;
-    }
-
-    setState(() => _savingSig = true);
-    try {
-      final Uint8List? bytes = await _sigController.toPngBytes();
-      if (bytes == null) return;
-      final base64Str = base64Encode(bytes);
-
-      await UserProfileService.updateProfileSignature(
-        userId: widget.userId,
-        signatureBase64: base64Str,
-      );
-
-      _sigController.clear();
-      if (mounted) setState(() => _savedSignatureBase64 = base64Str);
-      _showSnack('Firma digital configurada correctamente en su perfil.', Colors.green.shade700);
-    } catch (e) {
-      _showSnack(e.toString().replaceFirst('Exception: ', ''), Colors.red.shade700);
-    } finally {
-      if (mounted) setState(() => _savingSig = false);
-    }
-  }
-
-  Future _cambiarContrasena() async {
-    if (_currentPassCtrl.text.isEmpty || _newPassCtrl.text.length < 6) {
-      _showSnack('Ingrese su contraseña actual y una nueva de mínimo 6 caracteres.', Colors.orange);
-      return;
-    }
-    if (_newPassCtrl.text != _confirmPassCtrl.text) {
-      _showSnack('La confirmación de la nueva contraseña no coincide.', Colors.orange);
-      return;
-    }
-
-    setState(() => _savingPass = true);
-    try {
-      await UserProfileService.changePassword(
-        userId: widget.userId,
-        currentPassword: _currentPassCtrl.text,
-        newPassword: _newPassCtrl.text,
-      );
-      _currentPassCtrl.clear();
-      _newPassCtrl.clear();
-      _confirmPassCtrl.clear();
-      _showSnack('Contraseña actualizada correctamente.', Colors.green.shade700);
-    } catch (e) {
-      _showSnack(e.toString().replaceFirst('Exception: ', ''), Colors.red.shade700);
-    } finally {
-      if (mounted) setState(() => _savingPass = false);
-    }
-  }
-
-  void _showSnack(String msg, Color color) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: color),
-    );
-  }
-
-  Future _cerrarSesion(BuildContext context) async {
-    const storage = FlutterSecureStorage();
-
-    final confirmar = await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Cerrar Sesión'),
-        content: const Text('¿Está seguro de que desea cerrar sesión en este dispositivo?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Cerrar Sesión', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmar == true) {
-      await storage.deleteAll();
-      if (!context.mounted) return;
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (context) => const DniLoginScreen()),
-        (route) => false,
-      );
-    }
+    _loadInitialData();
   }
 
   @override
   void dispose() {
     _sigController.dispose();
-    _currentPassCtrl.dispose();
-    _newPassCtrl.dispose();
-    _confirmPassCtrl.dispose();
+    _locationLabelCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadInitialData() async {
+    await Future.wait([
+      _loadSignature(),
+      _loadAvatar(),
+      _loadRemoteLocations(),
+    ]);
+  }
+
+  Future<void> _loadAvatar() async {
+    final cached = await _storage.read(key: 'user_avatar_url');
+    if (mounted && cached != null && cached.isNotEmpty) {
+      setState(() => _avatarUrl = cached);
+    }
+
+    try {
+      final freshUrl = await UserProfileService.getProfileAvatar(widget.userId);
+      if (freshUrl != null && freshUrl.isNotEmpty) {
+        await _storage.write(key: 'user_avatar_url', value: freshUrl);
+        if (mounted) setState(() => _avatarUrl = freshUrl);
+      } else if (freshUrl == null) {
+        await _storage.delete(key: 'user_avatar_url');
+        if (mounted) setState(() => _avatarUrl = null);
+      }
+    } catch (_) {}
+  }
+
+  String? _resolveAvatarFullUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.isEmpty) return null;
+    if (rawUrl.startsWith('http') || rawUrl.startsWith('data:image')) {
+      return rawUrl;
+    }
+    final hostBase = ApiConfig.baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+    return '$hostBase$rawUrl';
+  }
+
+  ImageProvider? _buildAvatarProvider(String? rawUrl) {
+    final resolved = _resolveAvatarFullUrl(rawUrl);
+    if (resolved == null) return null;
+    if (resolved.startsWith('data:image')) {
+      final commaIndex = resolved.indexOf(',');
+      if (commaIndex != -1) {
+        try {
+          return MemoryImage(base64Decode(resolved.substring(commaIndex + 1)));
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+    return NetworkImage(resolved);
+  }
+
+  void _mostrarOpcionesAvatar() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Foto de Perfil del Trabajador',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: const Icon(Icons.camera_alt, color: HyperionColors.primaryNavy),
+                title: const Text('Tomar foto con cámara'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _seleccionarYSubirAvatar(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library, color: HyperionColors.primaryNavy),
+                title: const Text('Elegir de la galería'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _seleccionarYSubirAvatar(ImageSource.gallery);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _seleccionarYSubirAvatar(ImageSource source) async {
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 600,
+        maxHeight: 600,
+        imageQuality: 80,
+      );
+      if (picked == null) return;
+
+      setState(() => _uploadingAvatar = true);
+      final token = await _storage.read(key: 'auth_token');
+
+      final uploadedUrl = await UserProfileService.uploadProfileAvatar(
+        userId: widget.userId,
+        imageFile: File(picked.path),
+        token: token,
+      );
+
+      if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
+        await _storage.write(key: 'user_avatar_url', value: uploadedUrl);
+        if (mounted) {
+          setState(() => _avatarUrl = uploadedUrl);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Foto de perfil actualizada correctamente'),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error al actualizar foto: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
+  }
+
+  Future<void> _loadSignature() async {
+    setState(() => _loadingSignature = true);
+    try {
+      final res = await UserProfileService.getProfileSignature(widget.userId);
+      setState(() {
+        _savedSignatureBase64 = res['signatureBase64'] as String?;
+        _isEditingSignature =
+            _savedSignatureBase64 == null || _savedSignatureBase64!.isEmpty;
+      });
+    } catch (_) {
+      setState(() => _isEditingSignature = true);
+    } finally {
+      if (mounted) setState(() => _loadingSignature = false);
+    }
+  }
+
+  Future<void> _loadRemoteLocations() async {
+    final remoteFlag = await IsoAttendanceService.isRemoteAllowed();
+    if (mounted) {
+      setState(() {
+        _isRemoteAllowed = remoteFlag;
+        _loadingLocations = true;
+      });
+    }
+
+    try {
+      final res = await IsoAttendanceService.getRemoteLocations(widget.userId);
+      if (mounted) {
+        setState(() {
+          if (res['isRemoteAllowed'] is bool) {
+            _isRemoteAllowed = res['isRemoteAllowed'] as bool;
+          }
+          _remoteLocations = (res['locations'] as List? ?? [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingLocations = false);
+    }
+  }
+
+  Future<void> _registrarNuevaUbicacionRemota() async {
+    if (_remoteLocations.length >= 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ya tiene el máximo de 2 ubicaciones remotas registradas.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _savingLocation = true);
+    try {
+      final pos = await LocationService.obtenerUbicacionActual();
+      final labelText = _locationLabelCtrl.text.trim();
+      final defaultLabel = _remoteLocations.isEmpty
+          ? 'Domicilio Principal'
+          : 'Ubicación Remota 2';
+
+      final res = await IsoAttendanceService.saveRemoteLocation(
+        userId: widget.userId,
+        label: labelText.isNotEmpty ? labelText : defaultLabel,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+      );
+
+      if (res['success'] == true) {
+        _locationLabelCtrl.clear();
+        await _loadRemoteLocations();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                res['message'] ?? 'Ubicación remota registrada (Radio 100 m)',
+              ),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      } else {
+        throw Exception(res['error'] ?? 'No se pudo guardar la ubicación');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingLocation = false);
+    }
+  }
+
+  Future<void> _eliminarUbicacionRemota(String locationId) async {
+    setState(() => _loadingLocations = true);
+    try {
+      final res = await IsoAttendanceService.deleteRemoteLocation(
+        userId: widget.userId,
+        locationId: locationId,
+      );
+      if (res['success'] == true) {
+        await _loadRemoteLocations();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Ubicación remota eliminada'),
+              backgroundColor: Colors.indigo,
+            ),
+          );
+        }
+      } else {
+        throw Exception(res['error'] ?? 'No se pudo eliminar');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loadingLocations = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _saveSignature() async {
+    if (_sigController.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Por favor dibuje su firma en el recuadro'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _savingSignature = true);
+    try {
+      final bytes = await _sigController.toPngBytes();
+      if (bytes == null) throw Exception('No se pudo exportar la firma');
+      final b64 = 'data:image/png;base64,${base64Encode(bytes)}';
+
+      await UserProfileService.updateProfileSignature(
+        userId: widget.userId,
+        signatureBase64: b64,
+      );
+
+      setState(() {
+        _savedSignatureBase64 = b64;
+        _isEditingSignature = false;
+      });
+      _sigController.clear();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Firma digital guardada correctamente'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingSignature = false);
+    }
+  }
+
+  void _showChangePasswordDialog() {
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    bool submitting = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: const Text('Cambiar Contraseña'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: currentCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Contraseña Actual',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: newCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Nueva Contraseña (mín. 6 caracteres)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: confirmCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirmar Nueva Contraseña',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                if (newCtrl.text.trim().length < 6) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Mínimo 6 caracteres'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                  return;
+                }
+                if (newCtrl.text.trim() != confirmCtrl.text.trim()) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Las contraseñas no coinciden'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                  return;
+                }
+                setModalState(() => submitting = true);
+                try {
+                  await UserProfileService.changePassword(
+                    userId: widget.userId,
+                    currentPassword: currentCtrl.text.trim(),
+                    newPassword: newCtrl.text.trim(),
+                  );
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Contraseña actualizada con éxito'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  setModalState(() => submitting = false);
+                  if (mounted) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      SnackBar(
+                        content: Text('$e'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                  }
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: HyperionColors.primaryNavy,
+                foregroundColor: Colors.white,
+              ),
+              child: submitting
+                  ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              )
+                  : const Text('Actualizar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _cerrarSesion() async {
+    await _storage.deleteAll();
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const DniLoginScreen()),
+          (route) => false,
+    );
+  }
+
+  Widget _buildSignaturePreview() {
+    if (_savedSignatureBase64 == null || _savedSignatureBase64!.isEmpty) {
+      return const Text('Sin firma registrada');
+    }
+    try {
+      final cleanB64 = _savedSignatureBase64!.contains(',')
+          ? _savedSignatureBase64!.split(',').last
+          : _savedSignatureBase64!;
+      return Container(
+        height: 130,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Image.memory(base64Decode(cleanB64), fit: BoxFit.contain),
+      );
+    } catch (_) {
+      return const Text('Firma registrada en servidor');
+    }
+  }
+
+  Widget _buildRemoteLocationsCard() {
+    if (!_isRemoteAllowed) return const SizedBox.shrink();
+
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.home_work, color: Colors.teal),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Puntos de Trabajo Remoto (Máx. 2)',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${_remoteLocations.length}/2',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.teal.shade800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Puedes registrar hasta 2 ubicaciones autorizadas para Home Office. Cada punto tendrá un radio GPS permitido de 100 metros.',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            const SizedBox(height: 12),
+            if (_loadingLocations)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(12),
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            else ...[
+              if (_remoteLocations.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade200),
+                  ),
+                  child: const Text(
+                    'Aún no tienes ubicaciones remotas registradas. Registra tu posición actual para marcar Home Office.',
+                    style: TextStyle(fontSize: 12, color: Colors.black87),
+                  ),
+                ),
+              ..._remoteLocations.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final loc = entry.value;
+                final locId = loc['id']?.toString() ?? '';
+                final label = loc['label']?.toString() ?? 'Ubicación ${idx + 1}';
+                final lat = (loc['latitude'] as num?)?.toStringAsFixed(5) ?? '-';
+                final lng = (loc['longitude'] as num?)?.toStringAsFixed(5) ?? '-';
+                final radius = (loc['radiusM'] as num?)?.toInt() ?? 100;
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 16,
+                        backgroundColor: Colors.teal.shade100,
+                        child: Text(
+                          '${idx + 1}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.teal.shade900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              label,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                            Text(
+                              'GPS: $lat, $lng • Radio: ${radius}m',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.black54,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Colors.red),
+                        tooltip: 'Eliminar ubicación',
+                        onPressed: locId.isEmpty
+                            ? null
+                            : () => _eliminarUbicacionRemota(locId),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              if (_remoteLocations.length < 2) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _locationLabelCtrl,
+                  decoration: InputDecoration(
+                    labelText: _remoteLocations.isEmpty
+                        ? 'Etiqueta (ej. Casa Principal)'
+                        : 'Etiqueta 2da ubicación (ej. Casa de Campo)',
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.label_outline, size: 20),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed:
+                    _savingLocation ? null : _registrarNuevaUbicacionRemota,
+                    icon: _savingLocation
+                        ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                        : const Icon(Icons.add_location_alt),
+                    label: Text(
+                      _savingLocation
+                          ? 'Obteniendo GPS...'
+                          : 'Guardar Ubicación Actual (${_remoteLocations.length + 1}/2)',
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.teal.shade700,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
+    final avatarProvider = _buildAvatarProvider(_avatarUrl);
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Mi Perfil de Empleado'),
-        backgroundColor: Colors.indigo.shade800,
-        foregroundColor: Colors.white,
-      ),
+      appBar: AppBar(title: const Text('Mi Perfil y Firma SUNAFIL')),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20.0),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Center(
-              child: CircleAvatar(
-                radius: 40,
-                backgroundColor: Colors.indigo,
-                child: Icon(Icons.person, size: 50, color: Colors.white),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              widget.userName,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            Text(
-              'ID: ${widget.userId}',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.grey, fontSize: 12),
-            ),
-            const SizedBox(height: 16),
-            const Divider(),
-
-            const ListTile(
-              leading: Icon(Icons.business, color: Colors.indigo),
-              title: Text('Empresa'),
-              subtitle: Text('Hyperion Digital Security S.A.C.'),
-            ),
-            const ListTile(
-              leading: Icon(Icons.schedule, color: Colors.indigo),
-              title: Text('Horario de Trabajo'),
-              subtitle: Text('09:00 AM - 06:00 PM (1h Refrigerio)'),
-            ),
-
-            const Divider(),
-
-            // TARJETA TAREO SUNAFIL (FIN DE MES)
+            // Cabecera de Usuario con Avatar editable
             Card(
-              elevation: 0,
-              color: Colors.amber.shade50,
+              elevation: 1,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: Colors.amber.shade700, width: 1),
+                borderRadius: BorderRadius.circular(14),
               ),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: Colors.amber.shade800,
-                  child: const Icon(Icons.draw, color: Colors.white, size: 20),
-                ),
-                title: Text(
-                  'Tareo SUNAFIL (${now.month.toString().padLeft(2, '0')}/${now.year})',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.amber.shade900),
-                ),
-                subtitle: const Text('Revisar registro mensual y firmar conformidad de cierre'),
-                trailing: Icon(Icons.chevron_right, color: Colors.amber.shade900),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => MonthlyTareoSignScreen(
-                        userId: widget.userId,
-                        year: now.year,
-                        month: now.month,
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // OPCIÓN PARA SOLICITAR PERMISOS Y PAPELETAS
-            Card(
-              elevation: 0,
-              color: const Color(0xFF005F87).withValues(alpha: 0.08),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: Color(0xFF005F87), width: 1),
-              ),
-              child: ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: Color(0xFF005F87),
-                  child: Icon(Icons.assignment_add, color: Colors.white, size: 20),
-                ),
-                title: const Text(
-                  'Solicitar Permiso / Papeleta',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF005F87)),
-                ),
-                subtitle: const Text('Descansos médicos, papeletas de salida y licencias con firma digital'),
-                trailing: const Icon(Icons.chevron_right, color: Color(0xFF005F87)),
-                onTap: () async {
-                  final result = await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => CreatePermissionScreen(userId: widget.userId),
-                    ),
-                  );
-
-                  if (result == true && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Solicitud y papeleta enviada a RRHH correctamente.'),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                  }
-                },
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // PUNTOS DE TRABAJO REMOTO (MÁX. 2 UBICACIONES - RADIO 100M)
-            Card(
-              elevation: 0,
-              color: Colors.teal.shade50,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: Colors.teal.shade700, width: 1),
-              ),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: Colors.teal.shade700,
-                  child: const Icon(Icons.home_work_rounded, color: Colors.white, size: 20),
-                ),
-                title: Text(
-                  'Puntos de Trabajo Remoto',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                    color: Colors.teal.shade900,
-                  ),
-                ),
-                subtitle: const Text(
-                  'Configurar hasta 2 ubicaciones GPS autorizadas (radio 100m)',
-                ),
-                trailing: Icon(Icons.chevron_right, color: Colors.teal.shade900),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => RegisterHomeScreen(userId: widget.userId),
-                    ),
-                  );
-                },
-              ),
-            ),
-
-            const Divider(height: 32),
-
-            // CONFIGURACIÓN DE FIRMA DIGITAL (MARCACIÓN DIARIA)
-            const Text(
-              'Firma Digital del Trabajador (Marcación Diaria)',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Esta firma se estampará automáticamente en su registro diario de asistencia.',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            ),
-            const SizedBox(height: 10),
-            if (_loadingSig)
-              const Center(child: CircularProgressIndicator())
-            else if (_savedSignatureBase64 != null && _savedSignatureBase64!.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.all(8),
-                margin: const EdgeInsets.only(bottom: 10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  border: Border.all(color: Colors.teal),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
                   children: [
-                    const Text(
-                      '✓ Firma registrada actualmente:',
-                      style: TextStyle(fontSize: 11, color: Colors.teal, fontWeight: FontWeight.bold),
+                    GestureDetector(
+                      onTap: _uploadingAvatar ? null : _mostrarOpcionesAvatar,
+                      child: Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          CircleAvatar(
+                            radius: 34,
+                            backgroundColor: HyperionColors.primaryNavy,
+                            backgroundImage: avatarProvider,
+                            child: _uploadingAvatar
+                                ? const CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2.5,
+                            )
+                                : (avatarProvider == null
+                                ? const Icon(
+                              Icons.person,
+                              color: Colors.white,
+                              size: 36,
+                            )
+                                : null),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: Colors.indigo.shade700,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 1.5),
+                            ),
+                            child: const Icon(
+                              Icons.camera_alt,
+                              size: 13,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    Image.memory(base64Decode(_savedSignatureBase64!), height: 65),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.userName,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Toca la foto para actualizar tu avatar',
+                            style: TextStyle(fontSize: 12, color: Colors.black54),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
+            ),
 
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.grey.shade400),
-                borderRadius: BorderRadius.circular(8),
+            const SizedBox(height: 16),
+
+            // Tarjeta de Ubicaciones Remotas (si tiene isRemoteAllowed)
+            _buildRemoteLocationsCard(),
+
+            if (_isRemoteAllowed) const SizedBox(height: 16),
+
+            // Sección de Firma Digital Permanente
+            Card(
+              elevation: 1,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
               ),
-              child: Signature(
-                controller: _sigController,
-                height: 140,
-                backgroundColor: Colors.white,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Firma Digital del Trabajador',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        if (!_isEditingSignature &&
+                            _savedSignatureBase64 != null)
+                          TextButton.icon(
+                            onPressed: () =>
+                                setState(() => _isEditingSignature = true),
+                            icon: const Icon(Icons.edit, size: 18),
+                            label: const Text('Actualizar'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Esta firma se estampará automáticamente en sus papeletas de permiso y en su Registro de Asistencia SUNAFIL.',
+                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_loadingSignature)
+                      const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(20),
+                          child: CircularProgressIndicator(),
+                        ),
+                      )
+                    else if (_isEditingSignature) ...[
+                      Container(
+                        height: 160,
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: HyperionColors.primaryNavy,
+                            width: 1.5,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Signature(
+                          controller: _sigController,
+                          backgroundColor: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () => _sigController.clear(),
+                            child: const Text('Limpiar'),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            onPressed: _savingSignature ? null : _saveSignature,
+                            icon: const Icon(Icons.save),
+                            label: Text(
+                              _savingSignature
+                                  ? 'Guardando...'
+                                  : 'Guardar Firma',
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: HyperionColors.primaryNavy,
+                              foregroundColor: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else
+                      _buildSignaturePreview(),
+                  ],
+                ),
               ),
             ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton.icon(
-                  onPressed: () => _sigController.clear(),
-                  icon: const Icon(Icons.refresh, size: 18),
-                  label: const Text('Limpiar'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  onPressed: _savingSig ? null : _guardarFirmaPerfil,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.indigo.shade800,
-                    foregroundColor: Colors.white,
+
+            const SizedBox(height: 16),
+
+            // Acceso directo al Tareo Mensual SUNAFIL
+            ListTile(
+              tileColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              leading: const Icon(
+                Icons.fact_check,
+                color: HyperionColors.primaryNavy,
+              ),
+              title: const Text(
+                'Registro de Asistencia SUNAFIL (Tareo)',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Revisar marcaciones del mes y firmar conformidad de cierre',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => MonthlyTareoSignScreen(
+                      userId: widget.userId,
+                      year: now.year,
+                      month: now.month,
+                    ),
                   ),
-                  icon: const Icon(Icons.save, size: 18),
-                  label: Text(_savingSig ? 'Guardando...' : 'Guardar Firma'),
-                ),
-              ],
+                );
+              },
             ),
 
-            const Divider(height: 32),
-
-            // MODIFICAR CONTRASEÑA
-            const Text(
-              'Cambiar Contraseña',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _currentPassCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Contraseña Actual',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _newPassCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Nueva Contraseña (mín. 6 caracteres)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _confirmPassCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Confirmar Nueva Contraseña',
-                border: OutlineInputBorder(),
-              ),
-            ),
             const SizedBox(height: 12),
-            ElevatedButton(
-              onPressed: _savingPass ? null : _cambiarContrasena,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal.shade700,
-                foregroundColor: Colors.white,
+
+            // Cambiar Contraseña
+            ListTile(
+              tileColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
               ),
-              child: Text(_savingPass ? 'Actualizando...' : 'Actualizar Contraseña'),
+              leading: const Icon(
+                Icons.lock_reset,
+                color: HyperionColors.primaryNavy,
+              ),
+              title: const Text(
+                'Cambiar Contraseña',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text('Actualizar clave de acceso personal'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _showChangePasswordDialog,
             ),
 
-            const SizedBox(height: 30),
+            const SizedBox(height: 24),
 
-            // Botón de Cerrar Sesión
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: () => _cerrarSesion(context),
-                icon: const Icon(Icons.logout, color: Colors.white),
-                label: const Text(
-                  'Cerrar Sesión del Dispositivo',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            // Cerrar Sesión
+            OutlinedButton.icon(
+              onPressed: _cerrarSesion,
+              icon: const Icon(Icons.logout, color: Colors.red),
+              label: const Text(
+                'Cerrar Sesión',
+                style: TextStyle(
+                  color: Colors.red,
+                  fontWeight: FontWeight.bold,
                 ),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: Colors.red),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
           ],

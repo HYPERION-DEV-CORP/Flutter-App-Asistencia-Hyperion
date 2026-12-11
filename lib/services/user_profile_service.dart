@@ -1,5 +1,6 @@
 // lib/services/user_profile_service.dart
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 
@@ -21,12 +22,59 @@ class UserProfileService {
     final res = await http.patch(
       Uri.parse('${ApiConfig.baseUrl}/users/signature'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'userId': userId,
-        'signatureBase64': signatureBase64,
-      }),
+      body: jsonEncode({'userId': userId, 'signatureBase64': signatureBase64}),
     );
     return _decode(res);
+  }
+
+  static Future<String?> getProfileAvatar(String userId) async {
+    final url = Uri.parse('${ApiConfig.baseUrl}/users/$userId');
+    final response = await http.get(
+      url,
+      headers: {'Content-Type': 'application/json'},
+    );
+
+    final isJson =
+        response.headers['content-type']?.contains('application/json') ?? false;
+    if (isJson && response.statusCode == 200 && response.body.isNotEmpty) {
+      final data = jsonDecode(response.body);
+      final user = data['user'] ?? data;
+      return user['avatarUrl']?.toString();
+    }
+    return null;
+  }
+
+  static Future<String?> uploadProfileAvatar({
+    required String userId,
+    required File imageFile,
+    String? token,
+  }) async {
+    final bytes = await imageFile.readAsBytes();
+    final lowerPath = imageFile.path.toLowerCase();
+    final mimeType = lowerPath.endsWith('.png')
+        ? 'image/png'
+        : lowerPath.endsWith('.webp')
+        ? 'image/webp'
+        : 'image/jpeg';
+
+    final dataUri = 'data:$mimeType;base64,${base64Encode(bytes)}';
+
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+
+    final res = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/users/avatar'),
+      headers: headers,
+      body: jsonEncode({
+        'userId': userId,
+        'imageBase64': dataUri,
+      }),
+    );
+
+    final data = _decode(res);
+    return data['avatarUrl']?.toString();
   }
 
   static Future<JsonMap> changePassword({
@@ -106,7 +154,17 @@ class UserProfileService {
   }
 
   static JsonMap _decode(http.Response res) {
-    final data = res.body.isNotEmpty ? jsonDecode(res.body) as JsonMap : <String, dynamic>{};
+    final isJson =
+        res.headers['content-type']?.contains('application/json') ?? false;
+    if (!isJson) {
+      throw Exception(
+        'Respuesta inesperada del servidor (HTTP ${res.statusCode}). Verifique el despliegue del backend.',
+      );
+    }
+
+    final data = res.body.isNotEmpty
+        ? jsonDecode(res.body) as JsonMap
+        : <String, dynamic>{};
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return data;
     }

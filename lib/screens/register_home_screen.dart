@@ -313,7 +313,7 @@ class _RegisterHomeScreenState extends State<RegisterHomeScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Ubicaciones registradas: ${_savedLocations.length} de$_maxLocations (Radio: 100m)',
+                          'Ubicaciones registradas: ${_savedLocations.length} de $_maxLocations (Radio: 100m)',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
@@ -411,7 +411,7 @@ class _RegisterHomeScreenState extends State<RegisterHomeScreen> {
                             style: const TextStyle(fontSize: 12),
                           ),
                         Text(
-                          'Lat: $lat \vert{} Lng:$lng',
+                          'Lat: $lat | Lng: $lng',
                           style: TextStyle(
                             fontSize: 11,
                             color: Colors.grey.shade700,

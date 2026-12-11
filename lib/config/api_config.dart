@@ -1,7 +1,7 @@
 // lib/config/api_config.dart
 class ApiConfig {
   // Cambia a 'false' únicamente cuando vayas a generar el APK final de Producción
-  static const bool isStaging = true;
+  static const bool isStaging = false;
 
   static const String _prodUrl =
       'https://frontend-backend-asistencia-hyperion.onrender.com/api/v1';

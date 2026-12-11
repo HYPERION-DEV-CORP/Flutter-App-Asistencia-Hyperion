@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:intl/date_symbol_data_local.dart';
 
 import 'config/api_config.dart';
 import 'screens/main_tab_screen.dart';
@@ -19,7 +20,7 @@ Future<void> _registrarFinRefrigerioDesdeNotificacion() async {
   if (userId == null || userId.isEmpty) return;
 
   final savedType = await storage.read(key: 'last_attendance_type');
-  // Si el trabajador marcó con QR en la mañana, usamos BIOMETRIC_FINGERPRINT para validar geocerca GPS
+  // Si el trabajador marcó con QR/NFC/Facial en la mañana, usamos BIOMETRIC_FINGERPRINT para validar geocerca GPS
   final attendanceType = (savedType == 'HOME_OFFICE')
       ? 'HOME_OFFICE'
       : 'BIOMETRIC_FINGERPRINT';
@@ -51,9 +52,14 @@ Future<void> _registrarFinRefrigerioDesdeNotificacion() async {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await NotificationService.init(
-    onMarkLunchEnd: _registrarFinRefrigerioDesdeNotificacion,
-  );
+  await initializeDateFormatting();
+  try {
+    await NotificationService.init(
+      onMarkLunchEnd: _registrarFinRefrigerioDesdeNotificacion,
+    );
+  } catch (e) {
+    debugPrint('Aviso inicializando NotificationService: $e');
+  }
   runApp(const MyApp());
 }
 
@@ -63,7 +69,7 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Hyperion Security - Asistencia',
+      title: 'Hyperion Digital Security - Asistencia',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
@@ -102,22 +108,30 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _checkSavedSession() async {
-    final userId = await _storage.read(key: 'user_id');
-    final userName = await _storage.read(key: 'user_name');
+    try {
+      final userId = await _storage.read(key: 'user_id');
+      final userName = await _storage.read(key: 'user_name');
 
-    if (!mounted) return;
+      if (!mounted) return;
 
-    if (userId != null && userName != null) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (context) => BiometricLoginScreen(
-            userId: userId,
-            userName: userName,
+      if (userId != null && userName != null) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) =>
+                BiometricLoginScreen(userId: userId, userName: userName),
           ),
-        ),
-      );
-    } else {
+        );
+      } else {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => const DniLoginScreen()),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error leyendo sesión segura: $e');
+      await _storage.deleteAll().catchError((_) {});
+      if (!mounted) return;
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (context) => const DniLoginScreen()),
@@ -127,7 +141,22 @@ class _SplashScreenState extends State<SplashScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset(
+              'assets/images/Logo_Transparente.png',
+              height: 115,
+              fit: BoxFit.contain,
+            ),
+            const SizedBox(height: 20),
+            const CircularProgressIndicator(),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -165,7 +194,8 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
           .timeout(const Duration(seconds: 60));
 
       final isJson =
-          response.headers['content-type']?.contains('application/json') ?? false;
+          response.headers['content-type']?.contains('application/json') ??
+              false;
 
       if (isJson) {
         final resData = jsonDecode(response.body);
@@ -174,6 +204,7 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
           final userId = resData['user']['id'];
           final userName = resData['user']['name'];
           final token = resData['token']?.toString();
+          final avatarUrl = resData['user']?['avatarUrl']?.toString();
 
           await _storage.write(key: 'user_id', value: userId);
           await _storage.write(key: 'user_name', value: userName);
@@ -181,12 +212,23 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
             await _storage.write(key: 'auth_token', value: token);
           }
 
+          if (avatarUrl != null && avatarUrl.isNotEmpty) {
+            await _storage.write(key: 'user_avatar_url', value: avatarUrl);
+          } else {
+            await _storage.delete(key: 'user_avatar_url');
+          }
+
           await IsoAttendanceService.saveRemoteAllowed(
             resData['user']?['isRemoteAllowed'] == true,
           );
 
           if (resData['companyConfig'] is Map<String, dynamic>) {
-            await IsoAttendanceService.saveCompanyConfig(resData['companyConfig']);
+            await IsoAttendanceService.saveCompanyConfig(
+              resData['companyConfig'],
+            );
+            await NotificationService.programarRecordatoriosJornada(
+              resData['companyConfig'],
+            );
           }
 
           if (!mounted) return;
@@ -194,14 +236,15 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
-              builder: (context) => MainTabScreen(
-                userId: userId,
-                userName: userName,
-              ),
+              builder: (context) =>
+                  MainTabScreen(userId: userId, userName: userName),
             ),
           );
         } else {
-          _showMessage(resData['error'] ?? 'Credenciales inválidas', Colors.red);
+          _showMessage(
+            resData['error'] ?? 'Credenciales inválidas',
+            Colors.red,
+          );
         }
       } else {
         _showMessage(
@@ -217,9 +260,9 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
   }
 
   void _showMessage(String msg, Color color) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: color),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
 
   @override
@@ -231,15 +274,26 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                Icon(Icons.security, size: 80, color: Colors.indigo.shade800),
-                const SizedBox(height: 16),
-                const Text(
-                  'Ingreso de Trabajador',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                Image.asset(
+                  'assets/images/Logo_Transparente.png',
+                  height: 115,
+                  fit: BoxFit.contain,
                 ),
-                const SizedBox(height: 8),
-                const Text('Enrolar Dispositivo para Asistencia'),
-                const SizedBox(height: 30),
+                const SizedBox(height: 14),
+                const Text(
+                  'Hyperion Digital Security',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: HyperionColors.primaryNavy,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Enrolar Dispositivo para Asistencia',
+                  style: TextStyle(color: Colors.black54),
+                ),
+                const SizedBox(height: 28),
                 TextField(
                   controller: _dniController,
                   keyboardType: TextInputType.number,
@@ -266,7 +320,7 @@ class _DniLoginScreenState extends State<DniLoginScreen> {
                   onPressed: _login,
                   style: ElevatedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 50),
-                    backgroundColor: Colors.indigo.shade800,
+                    backgroundColor: HyperionColors.primaryNavy,
                     foregroundColor: Colors.white,
                   ),
                   child: const Text('Iniciar Sesión y Vincular'),
@@ -299,21 +353,25 @@ class _BiometricLoginScreenState extends State<BiometricLoginScreen> {
   bool _syncing = false;
 
   Future<void> _autenticar() async {
-    bool autenticado = kIsWeb ? true : await BiometricService.autenticarUsuario();
+    bool autenticado = kIsWeb
+        ? true
+        : await BiometricService.autenticarUsuario();
     if (autenticado) {
       setState(() => _syncing = true);
-      // Sincroniza configuración actualizada y permiso remoto antes de entrar
-      await IsoAttendanceService.getTodayStatus(widget.userId);
+      final status = await IsoAttendanceService.getTodayStatus(widget.userId);
+      if (status['companyConfig'] is Map<String, dynamic>) {
+        await NotificationService.programarRecordatoriosJornada(
+          status['companyConfig'],
+        );
+      }
       if (!mounted) return;
       setState(() => _syncing = false);
 
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (context) => MainTabScreen(
-            userId: widget.userId,
-            userName: widget.userName,
-          ),
+          builder: (context) =>
+              MainTabScreen(userId: widget.userId, userName: widget.userName),
         ),
       );
     }
@@ -337,25 +395,37 @@ class _BiometricLoginScreenState extends State<BiometricLoginScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.fingerprint, size: 90, color: Colors.indigo.shade800),
-              const SizedBox(height: 20),
+              Image.asset(
+                'assets/images/Logo_Transparente.png',
+                height: 115,
+                fit: BoxFit.contain,
+              ),
+              const SizedBox(height: 18),
               Text(
                 'Bienvenido, ${widget.userName}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: HyperionColors.primaryNavy,
+                ),
               ),
-              const SizedBox(height: 10),
-              const Text('Confirme su identidad biométrica para continuar'),
-              const SizedBox(height: 40),
+              const SizedBox(height: 8),
+              const Text(
+                'Confirme su identidad biométrica para continuar',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.black54),
+              ),
+              const SizedBox(height: 36),
               _syncing
                   ? const CircularProgressIndicator()
                   : ElevatedButton.icon(
                 onPressed: _autenticar,
-                icon: const Icon(Icons.lock_open),
+                icon: const Icon(Icons.fingerprint),
                 label: const Text('Ingresar con Biometría'),
                 style: ElevatedButton.styleFrom(
                   minimumSize: const Size(double.infinity, 50),
-                  backgroundColor: Colors.indigo,
+                  backgroundColor: HyperionColors.primaryNavy,
                   foregroundColor: Colors.white,
                 ),
               ),
