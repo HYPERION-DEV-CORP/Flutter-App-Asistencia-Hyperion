@@ -12,7 +12,7 @@
     <!-- Declaración de Hardware de Cámara para evitar rechazo en dispositivos sin cámara -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
-
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <!-- Permisos de Notificaciones y Programación Exacta -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.VIBRATE" />

@@ -42,6 +42,11 @@ android {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("androidx.multidex:multidex:2.0.1")
+
+    // Soporte NFC ISO-DEP + Canal Seguro PACE para DNIe 3.0
+    implementation("org.jmrtd:jmrtd:0.7.42")
+    implementation("net.sf.scuba:scuba-sc-android:0.0.23")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
 }
 
 configurations.all {

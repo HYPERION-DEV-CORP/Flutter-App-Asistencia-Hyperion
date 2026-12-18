@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../config/api_config.dart';
@@ -146,6 +147,41 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
   }
 
+  /// Verifica en backend si el usuario tiene puntos remotos registrados en HomeAddress
+  Future<bool> _tieneUbicacionesRemotasRegistradas() async {
+    try {
+      final url = Uri.parse(
+        '${ApiConfig.baseUrl}/users/home-address?userId=${widget.userId}',
+      );
+      final resp = await http.get(
+        url,
+        headers: {'Content-Type': 'application/json'},
+      );
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is List && decoded.isNotEmpty) return true;
+        if (decoded is Map) {
+          final list = decoded['locations'] ?? decoded['addresses'] ?? decoded['data'];
+          if (list is List && list.isNotEmpty) return true;
+          if (decoded['homeAddress'] is Map) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  List<int> _getLunchDays(Map<String, dynamic> cfg) {
+    return (cfg['lunchDays'] as List?)
+        ?.map((e) => int.tryParse(e.toString()) ?? -1)
+        .toList() ??
+        [1, 2, 3, 4, 5];
+  }
+
+  bool _hasLunchOnConfig(Map<String, dynamic> cfg) {
+    if (_dbWeekday == 6) return false; // Sábado no tiene refrigerio
+    return _getLunchDays(cfg).contains(_dbWeekday);
+  }
+
   Future<void> _cargarEstadoInicial() async {
     setState(() => _isLoadingStatus = true);
     final remoteFlag = await IsoAttendanceService.isRemoteAllowed();
@@ -153,6 +189,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     final savedType = await _storage.read(key: 'last_attendance_type');
     final statusData = await IsoAttendanceService.getTodayStatus(widget.userId);
     final updatedRemoteFlag = await IsoAttendanceService.isRemoteAllowed();
+    final hasRemotePoints = await _tieneUbicacionesRemotasRegistradas();
 
     final effectiveConfig = (statusData['companyConfig'] is Map<String, dynamic>)
         ? statusData['companyConfig'] as Map<String, dynamic>
@@ -160,15 +197,45 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
     await NotificationService.programarRecordatoriosJornada(effectiveConfig);
 
+    final recordsMap = (statusData['records'] is Map)
+        ? Map<String, dynamic>.from(statusData['records'] as Map)
+        : <String, dynamic>{};
+
+    String resolvedStep = (statusData['nextAction'] ?? 'CHECK_IN').toString();
+    String resolvedLabel =
+    (statusData['nextActionLabel'] ?? 'Registrar Ingreso (Entrada)').toString();
+
+    // Si hoy NO corresponde refrigerio (ej. Sábado) y el backend devolvió LUNCH_START/LUNCH_END,
+    // saltar directamente a CHECK_OUT una vez marcada la entrada.
+    final hasLunchToday = _hasLunchOnConfig(effectiveConfig);
+    if (!hasLunchToday &&
+        (resolvedStep == 'LUNCH_START' || resolvedStep == 'LUNCH_END')) {
+      if (recordsMap['CHECK_OUT'] != null) {
+        resolvedStep = 'COMPLETED';
+        resolvedLabel = 'Jornada Completada';
+      } else if (recordsMap['CHECK_IN'] != null) {
+        resolvedStep = 'CHECK_OUT';
+        resolvedLabel = 'Registrar Salida (Fin de Jornada Sabatina)';
+      }
+    }
+
+    final remoteEnabled = updatedRemoteFlag ||
+        remoteFlag ||
+        hasRemotePoints ||
+        statusData['isRemoteAllowed'] == true;
+
+    if (remoteEnabled) {
+      await _storage.write(key: 'is_remote_allowed', value: 'true');
+    }
+
     if (mounted) {
       setState(() {
-        _isRemoteAllowed = updatedRemoteFlag || remoteFlag;
+        _isRemoteAllowed = remoteEnabled;
         _companyConfig = effectiveConfig;
         _lastSavedAttendanceType = savedType;
-        _currentStep = statusData['nextAction'] ?? 'CHECK_IN';
-        _stepDescription =
-            statusData['nextActionLabel'] ?? 'Registrar Ingreso (Entrada)';
-        _records = statusData['records'] ?? {};
+        _currentStep = resolvedStep;
+        _stepDescription = resolvedLabel;
+        _records = recordsMap;
         _isLoadingStatus = false;
       });
     }
@@ -196,6 +263,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   /// Convierte DateTime.weekday (Lun=1 ... Dom=7) al formato BD (Dom=0, Lun=1 ... Sáb=6)
   int get _dbWeekday => _now.weekday == 7 ? 0 : _now.weekday;
 
+  bool get _isLunchDayToday => _hasLunchOnConfig(_companyConfig);
+
   /// Devuelve el motivo del bloqueo si la hora actual no corresponde a la etapa activa; null si está habilitado.
   String? get _scheduleBlockReason {
     if (_currentStep == 'COMPLETED') return null;
@@ -217,12 +286,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
 
     if (_currentStep == 'LUNCH_START') {
-      final lunchDays = (_companyConfig['lunchDays'] as List?)
-          ?.map((e) => int.tryParse(e.toString()) ?? -1)
-          .toList() ??
-          [1, 2, 3, 4, 5];
-
-      if (!lunchDays.contains(_dbWeekday)) {
+      if (!_isLunchDayToday) {
         return 'Hoy no corresponde turno de refrigerio según la política de la empresa.';
       }
 
@@ -264,15 +328,23 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
     if (_currentStep == 'CHECK_OUT') {
       final isSaturday = _dbWeekday == 6;
-      final checkInEndStr =
-      (_companyConfig['biometricCheckInEnd'] ?? '11:59').toString();
       final checkOutStartStr =
       (_companyConfig['biometricCheckOutStart'] ?? '17:00').toString();
 
       if (isSaturday) {
-        final checkInEndMin = _parseMinutes(checkInEndStr, 11 * 60 + 59);
-        if (nowMin <= checkInEndMin) {
-          return 'La salida los sábados se habilita después de las $checkInEndStr.';
+        // Jornada sabatina: 09:00 + saturdayWorkHours (4.5h = 270 min -> 13:30)
+        final satHours =
+            double.tryParse('${_companyConfig['saturdayWorkHours'] ?? 4.5}') ?? 4.5;
+        final workStartStr =
+        (_companyConfig['workStartTime'] ?? '09:00').toString();
+        final startMin = _parseMinutes(workStartStr, 9 * 60);
+        final requiredSatOutMin = startMin + (satHours * 60).round();
+
+        if (nowMin < requiredSatOutMin) {
+          final outH = (requiredSatOutMin ~/ 60).toString().padLeft(2, '0');
+          final outM = (requiredSatOutMin % 60).toString().padLeft(2, '0');
+          final remaining = requiredSatOutMin - nowMin;
+          return 'Jornada sabatina (${satHours}h): la salida se habilita a las $outH:$outM (faltan $remaining min).';
         }
       } else {
         final checkOutStartMin = _parseMinutes(checkOutStartStr, 17 * 60);
@@ -534,8 +606,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
   Widget _buildActionButtons() {
     final isCompleted = _currentStep == 'COMPLETED';
-    final isLunchPhase =
-        _currentStep == 'LUNCH_START' || _currentStep == 'LUNCH_END';
+    final isLunchPhase = _isLunchDayToday &&
+        (_currentStep == 'LUNCH_START' || _currentStep == 'LUNCH_END');
     final blockReason = _scheduleBlockReason;
     final isBlocked = blockReason != null;
 
@@ -617,6 +689,20 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     return Column(
       children: [
         if (blockReason != null) _buildScheduleBanner(blockReason),
+        if (_isRemoteAllowed) ...[
+          _BotonMarcacion(
+            titulo: _currentStep == 'CHECK_OUT'
+                ? 'Marcar Salida Remota (Home Office)'
+                : 'Trabajo Remoto (Home Office)',
+            subtitulo: 'Validación en puntos remotos registrados (radio 100 m)',
+            icono: Icons.home_work,
+            color: isBlocked ? Colors.grey : Colors.teal.shade700,
+            onPressed: isBlocked
+                ? null
+                : () => _procesarMarcacion(tipo: 'HOME_OFFICE'),
+          ),
+          const SizedBox(height: 12),
+        ],
         _BotonMarcacion(
           titulo: 'Marcación en Sede (GPS + Huella)',
           subtitulo: 'Validación automática en radio de geocerca',
@@ -652,18 +738,6 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
           color: isBlocked ? Colors.grey : Colors.blueGrey.shade800,
           onPressed: isBlocked ? null : _marcarPorNFC,
         ),
-        if (_isRemoteAllowed) ...[
-          const SizedBox(height: 12),
-          _BotonMarcacion(
-            titulo: 'Trabajo Remoto (Home Office)',
-            subtitulo: 'Validación en puntos remotos registrados (radio 100 m)',
-            icono: Icons.home_work,
-            color: isBlocked ? Colors.grey : Colors.teal.shade700,
-            onPressed: isBlocked
-                ? null
-                : () => _procesarMarcacion(tipo: 'HOME_OFFICE'),
-          ),
-        ],
       ],
     );
   }
@@ -826,16 +900,18 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                 child: Row(
                   children: [
                     _buildStepperItem('Ingreso', 'CHECK_IN', Icons.login),
-                    _buildStepperItem(
-                      'Ini. Refrig.',
-                      'LUNCH_START',
-                      Icons.restaurant,
-                    ),
-                    _buildStepperItem(
-                      'Fin Refrig.',
-                      'LUNCH_END',
-                      Icons.restaurant_menu,
-                    ),
+                    if (_isLunchDayToday) ...[
+                      _buildStepperItem(
+                        'Ini. Refrig.',
+                        'LUNCH_START',
+                        Icons.restaurant,
+                      ),
+                      _buildStepperItem(
+                        'Fin Refrig.',
+                        'LUNCH_END',
+                        Icons.restaurant_menu,
+                      ),
+                    ],
                     _buildStepperItem('Salida', 'CHECK_OUT', Icons.logout),
                   ],
                 ),

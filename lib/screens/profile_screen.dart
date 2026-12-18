@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:signature/signature.dart';
@@ -27,7 +28,72 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
+class _CanPromptDialog extends StatefulWidget {
+  const _CanPromptDialog();
+
+  @override
+  State<_CanPromptDialog> createState() => _CanPromptDialogState();
+}
+
+class _CanPromptDialogState extends State<_CanPromptDialog> {
+  final _canCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _canCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Verificar DNIe 3.0 por NFC'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Ingresa el código CAN (6 dígitos impresos en la esquina inferior derecha del anverso de tu DNIe) y luego acerca la tarjeta al teléfono:',
+              style: TextStyle(fontSize: 12.5),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _canCtrl,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Código CAN (6 dígitos)',
+                hintText: 'Ej. 123456',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        ElevatedButton.icon(
+          onPressed: () => Navigator.pop(context, _canCtrl.text.trim()),
+          icon: const Icon(Icons.nfc, size: 18),
+          label: const Text('Leer DNIe'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.teal.shade700,
+            foregroundColor: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ProfileScreenState extends State<ProfileScreen> {
+  static const _dnieChannel = MethodChannel('hyperion/dnie_nfc');
+
   final _storage = const FlutterSecureStorage();
   final _picker = ImagePicker();
   final SignatureController _sigController = SignatureController(
@@ -51,6 +117,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _loadingLocations = false;
   bool _savingLocation = false;
   final _locationLabelCtrl = TextEditingController();
+
+  // Diagnóstico rápido de DNIe 3.0 NFC
+  bool _testingDnieNfc = false;
+  String? _dnieVerifiedSummary;
 
   @override
   void initState() {
@@ -371,6 +441,76 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
     } finally {
       if (mounted) setState(() => _savingSignature = false);
+    }
+  }
+
+  /// Prueba rápida de lectura NFC del DNIe 3.0 usando el CAN de 6 dígitos
+  Future<void> _probarLecturaDnieNfc() async {
+    final canValue = await showDialog<String>(
+      context: context,
+      builder: (ctx) => const _CanPromptDialog(),
+    );
+
+    if (canValue == null || canValue.length != 6) return;
+
+    setState(() => _testingDnieNfc = true);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Acerca tu DNIe 3.0 a la parte trasera del teléfono...'),
+          duration: Duration(seconds: 4),
+        ),
+      );
+    }
+
+    try {
+      final nfcOk = await _dnieChannel.invokeMethod<bool>('isNfcAvailable') ?? false;
+      if (!nfcOk) {
+        throw Exception('El NFC está desactivado o no está disponible en este teléfono.');
+      }
+
+      final certMap = await _dnieChannel.invokeMapMethod<String, dynamic>(
+        'connectAndReadCertificates',
+        {'can': canValue},
+      );
+
+      if (certMap == null) {
+        throw Exception('No se obtuvieron certificados del chip DNIe.');
+      }
+
+      final name = certMap['signerName']?.toString() ?? 'Titular';
+      final dni = certMap['signerDni']?.toString() ?? '-';
+
+      if (mounted) {
+        setState(() => _dnieVerifiedSummary = '$name • DNI: $dni');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('DNIe 3.0 verificado: $name (DNI $dni)'),
+            backgroundColor: Colors.teal.shade700,
+          ),
+        );
+      }
+    } on PlatformException catch (pe) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(pe.message ?? 'Error leyendo DNIe por NFC'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      await _dnieChannel.invokeMethod('disconnect');
+      if (mounted) setState(() => _testingDnieNfc = false);
     }
   }
 
@@ -704,6 +844,90 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  Widget _buildDnieVerificationCard() {
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.contactless, color: Colors.teal.shade700),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'DNI Electrónico 3.0 (Firma NFC)',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Comprueba la lectura NFC de tu DNIe 3.0 (Ley N° 27269) para firmar tus tareos mensuales sin papeles.',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            if (_dnieVerifiedSummary != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.teal.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.teal.shade200),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.verified_user, color: Colors.teal.shade800, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _dnieVerifiedSummary!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.teal.shade900,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _testingDnieNfc ? null : _probarLecturaDnieNfc,
+                icon: _testingDnieNfc
+                    ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+                    : const Icon(Icons.nfc),
+                label: Text(
+                  _testingDnieNfc
+                      ? 'Esperando DNIe en antena NFC...'
+                      : 'Probar Lectura de DNIe 3.0 (NFC)',
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.teal.shade800,
+                  side: BorderSide(color: Colors.teal.shade700),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
@@ -796,7 +1020,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
             if (_isRemoteAllowed) const SizedBox(height: 16),
 
-            // Sección de Firma Digital Permanente
+            // Tarjeta de Diagnóstico DNIe 3.0 NFC
+            _buildDnieVerificationCard(),
+
+            const SizedBox(height: 16),
+
+            // Sección de Firma Manuscrita Permanente
             Card(
               elevation: 1,
               shape: RoundedRectangleBorder(
@@ -812,7 +1041,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Firma Digital del Trabajador',
+                            'Firma Manuscrita del Trabajador',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
@@ -831,7 +1060,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Esta firma se estampará automáticamente en sus papeletas de permiso y en su Registro de Asistencia SUNAFIL.',
+                      'Esta firma se estampará en sus papeletas de permiso si no utiliza DNIe.',
                       style: TextStyle(fontSize: 12, color: Colors.black54),
                     ),
                     const SizedBox(height: 12),
@@ -905,7 +1134,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: const Text(
-                'Revisar marcaciones del mes y firmar conformidad de cierre',
+                'Revisar marcaciones del mes y firmar con DNIe 3.0 o firma manuscrita',
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () {
